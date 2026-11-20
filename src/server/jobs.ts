@@ -147,6 +147,43 @@ const MAX_NAMESPACE_DEPTH = 3;
 const MAX_PREFIXES = 100_000;
 const TOP = 100;
 
+type Namespace = AnalysisResult['namespaces'][number];
+
+/**
+ * Os `limit` prefixos que mais ocupam, em ordem de árvore: cada prefixo vem logo
+ * depois do pai, irmãos do maior para o menor. Assim a indentação na tela nunca
+ * põe um prefixo embaixo de outro que não é o pai dele.
+ */
+export function namespaceTree(all: Namespace[], limit: number): Namespace[] {
+  const byPrefix = new Map(all.map((n) => [n.prefix, n]));
+  const chosen = new Set(
+    [...all]
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, limit)
+      .map((n) => n.prefix),
+  );
+  // Um filho escolhido leva junto os pais (mesmo que fiquem um pouco além do limite).
+  for (const prefix of [...chosen]) {
+    for (const parent of all) {
+      if (parent.depth < (byPrefix.get(prefix)?.depth ?? 0) && prefix.startsWith(parent.prefix)) chosen.add(parent.prefix);
+    }
+  }
+  const nodes = all.filter((n) => chosen.has(n.prefix));
+  const children = (parent: Namespace | null) =>
+    nodes
+      .filter((n) => (parent ? n.depth === parent.depth + 1 && n.prefix.startsWith(parent.prefix) : n.depth === 1))
+      .sort((a, b) => b.bytes - a.bytes || a.prefix.localeCompare(b.prefix));
+  const out: Namespace[] = [];
+  const walk = (parent: Namespace | null) => {
+    for (const child of children(parent)) {
+      out.push(child);
+      walk(child);
+    }
+  };
+  walk(null);
+  return out;
+}
+
 /**
  * Análise de memória: MEMORY USAGE de cada chave (amostra ou banco todo),
  * somando por tipo, por prefixo (até 3 níveis do separador) e por faixa de TTL.
@@ -219,10 +256,7 @@ export function analyzeMemory(target: Target, db: number, match: string, limit: 
       total,
       bytes,
       byType: [...byType].map(([type, v]) => ({ type, ...v })).sort((a, b) => b.bytes - a.bytes),
-      namespaces: [...prefixes]
-        .map(([prefix, v]) => ({ prefix, ...v }))
-        .sort((a, b) => b.bytes - a.bytes)
-        .slice(0, 300),
+      namespaces: namespaceTree([...prefixes].map(([prefix, v]) => ({ prefix, ...v })), 300),
       topKeys: top.sort((a, b) => b.bytes - a.bytes).slice(0, TOP),
       ttl: ttl.map(({ label, count, bytes: b }) => ({ label, count, bytes: b })),
       delimiter,
