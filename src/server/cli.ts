@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -91,8 +92,10 @@ async function serve(options: ServeOptions): Promise<void> {
     closeVite = () => vite.close();
   }
 
+  const sessionToken = randomBytes(32).toString('base64url');
   const server = createAppServer({
     host,
+    sessionToken,
     store,
     connections,
     streams,
@@ -108,7 +111,8 @@ async function serve(options: ServeOptions): Promise<void> {
     server.listen(options.port, host, () => resolveListen());
   });
 
-  const url = `http://${host}:${options.port}${initial ? `/?c=${initial}` : ''}`;
+  const nextPath = initial ? `/?c=${encodeURIComponent(initial)}` : '/';
+  const url = `http://${host}:${options.port}/auth?token=${encodeURIComponent(sessionToken)}&next=${encodeURIComponent(nextPath)}`;
   console.log(`olhy-redis-view rodando em ${url}`);
   console.log(`conexões salvas em ${DATA_DIR}`);
   if (options.open) openBrowser(url);

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
@@ -62,12 +63,41 @@ const HANDLED = Symbol('handled');
 
 export interface ServerOptions {
   host: string;
+  sessionToken: string;
   store: ConnectionStore;
   connections: ConnectionManager;
   streams: StreamRegistry;
   jobs: JobRegistry;
   staticDir: string;
   devMiddleware?: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
+}
+
+const SESSION_COOKIE = 'olhy_redis_view_sid';
+
+function safeTokenMatch(candidate: string | undefined, expected: string): boolean {
+  if (!candidate) return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function readCookie(req: IncomingMessage, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+  }
+  return undefined;
+}
+
+function isAuthorizedPeer(req: IncomingMessage, expectedToken: string): boolean {
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ') && safeTokenMatch(auth.slice(7).trim(), expectedToken)) {
+    return true;
+  }
+  return safeTokenMatch(readCookie(req, SESSION_COOKIE), expectedToken);
 }
 
 export function createAppServer(options: ServerOptions): Server {
@@ -294,12 +324,34 @@ export function createAppServer(options: ServerOptions): Server {
     }
     const url = new URL(req.url ?? '/', `http://${host}`);
 
+    if (url.pathname === '/auth' && (req.method ?? 'GET') === 'GET') {
+      const provided = url.searchParams.get('token') ?? undefined;
+      if (!safeTokenMatch(provided, options.sessionToken)) {
+        sendJson(res, 401, { error: 'Token de sessão inválido' });
+        return;
+      }
+      const rawNext = url.searchParams.get('next') ?? '/';
+      const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
+      res.writeHead(302, {
+        'Set-Cookie': `${SESSION_COOKIE}=${options.sessionToken}; HttpOnly; SameSite=Strict; Path=/`,
+        Location: safeNext,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+
     if (!url.pathname.startsWith('/api/')) {
       if (options.devMiddleware) {
         options.devMiddleware(req, res, () => sendJson(res, 404, { error: 'Não encontrado' }));
         return;
       }
       serveStatic(options.staticDir, url.pathname, res);
+      return;
+    }
+
+    if (!isAuthorizedPeer(req, options.sessionToken)) {
+      sendJson(res, 401, { error: 'Não autorizado: abra a URL autenticada exibida no terminal.' });
       return;
     }
 
